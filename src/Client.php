@@ -13,6 +13,7 @@ use Webilia\Connect\Exception\TransientException;
 
 final class Client
 {
+    public const DEFAULT_API_URL = 'https://api.webilia.com';
     private const CACHE_SECONDS = 864000;
 
     private HttpClient $http;
@@ -20,12 +21,28 @@ final class Client
     private string $apiUrl;
     private string $siteUrl;
 
-    public function __construct(HttpClient $http, Storage $storage, string $apiUrl = 'https://api.webilia.com', string $siteUrl = '')
+    public function __construct(HttpClient $http, Storage $storage, string $apiUrl = self::DEFAULT_API_URL, string $siteUrl = '')
     {
         $this->http = $http;
         $this->storage = $storage;
-        $this->apiUrl = rtrim($apiUrl, '/');
+        $this->apiUrl = self::normalizeApiUrl($apiUrl);
         $this->siteUrl = $this->normalizeSiteUrl($siteUrl !== '' ? $siteUrl : $this->wordpressSiteUrl());
+    }
+
+    public function apiUrl(): string
+    {
+        return $this->apiUrl;
+    }
+
+    public static function normalizeApiUrl(string $apiUrl): string
+    {
+        $parts = parse_url($apiUrl);
+        if (! is_array($parts) || isset($parts['user']) || isset($parts['pass'])
+            || isset($parts['query']) || isset($parts['fragment'])) {
+            return rtrim($apiUrl, '/');
+        }
+
+        return self::formatBaseUrl($apiUrl, $parts);
     }
 
     public function connection(): ?Connection
@@ -823,8 +840,14 @@ final class Client
     private function normalizeSiteUrl(string $siteUrl): string
     {
         $parts = parse_url($siteUrl);
-        if (! is_array($parts) || empty($parts['scheme']) || empty($parts['host'])) {
-            return rtrim($siteUrl, '/');
+        return self::formatBaseUrl($siteUrl, $parts === false ? [] : $parts);
+    }
+
+    /** @param array<string, mixed> $parts */
+    private static function formatBaseUrl(string $url, array $parts): string
+    {
+        if (empty($parts['scheme']) || empty($parts['host'])) {
+            return rtrim($url, '/');
         }
 
         $scheme = strtolower((string) $parts['scheme']);

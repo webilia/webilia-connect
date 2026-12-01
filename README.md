@@ -23,8 +23,10 @@ only suitable for a single node or shared content storage.
 The Composer source namespace is `Webilia\\Connect`. WordPress product releases
 must scope bundled vendor namespaces (for example with PHP-Scoper) before
 distribution so independently updated products cannot load incompatible SDK
-classes in one request. The option names and HTTP protocol are intentionally
-unscoped and stable.
+classes in one request. The production option names and HTTP protocol are
+stable. Custom API deployments can pass their API base URL to
+`WordPressStorage` to isolate credentials, pending authorization, and cached
+grants. Use the same base URL for `Client` and `WordPressStorage`.
 
 The stable contracts are under `Webilia\\Connect\\Contracts`: `Connection`,
 `Capability`, `AuthorizationResult`, `UpdateClient`, `Storage`, and `HttpClient`.
@@ -46,7 +48,9 @@ WordPress products can use `new WordPress\\ConnectionStatus($client)` and call
 `isConnected()` when a page needs a verified connection state. Successful
 checks are cached for five minutes across requests. A transient API failure
 keeps the local connection and delays the next status attempt by 60–120 seconds.
-Call `ConnectionStatus::clearCache()` after a completed connection or disconnect.
+Call `ConnectionStatus::clearCache()` after a completed production connection
+or disconnect. Pass the `Client` for a custom deployment to clear only its
+status cache.
 Constructing the helper does not contact the API; `Client::verifyConnection()`
 remains the direct, uncached check.
 

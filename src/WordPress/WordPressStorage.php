@@ -3,6 +3,7 @@
 namespace Webilia\Connect\WordPress;
 
 use RuntimeException;
+use Webilia\Connect\Client;
 use Webilia\Connect\Contracts\ConditionalConnectionStorage;
 use Webilia\Connect\Contracts\Storage;
 
@@ -30,7 +31,7 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
      */
     public function __construct(string $scope = '')
     {
-        $suffix = $scope === '' ? '' : '_'.hash('sha256', $scope);
+        $suffix = $scope === '' ? '' : '_'.hash('sha256', Client::normalizeApiUrl($scope));
         $this->connectionOption = self::CONNECTION_OPTION.$suffix;
         $this->connectionLockOption = self::CONNECTION_LOCK_OPTION.$suffix;
         $this->pendingOption = self::PENDING_OPTION.$suffix;
