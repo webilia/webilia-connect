@@ -70,6 +70,35 @@ class WordPressStorageTest extends TestCase
         $this->assertArrayNotHasKey('webilia_connect_encryption_key', WordPressTestState::$options);
     }
 
+    public function test_custom_api_storage_is_independent_of_the_shared_production_storage(): void
+    {
+        $shared = new WordPressStorage();
+        $custom = new WordPressStorage('https://connect.example.test');
+        $other = new WordPressStorage('https://other.example.test');
+        $production = ['connection_id' => 1, 'credential' => 'wcx_production'];
+        $sandbox = ['connection_id' => 1, 'credential' => 'wcx_custom'];
+        $shared->saveConnection($production);
+
+        $this->assertNull($custom->connection());
+        $this->assertFalse($custom->saveConnectionIfCurrent($sandbox, 'wcx_production', null));
+        $this->assertTrue($custom->saveConnectionIfCurrent($sandbox, null, null));
+        $this->assertSame($sandbox, (new WordPressStorage('https://connect.example.test'))->connection());
+        $this->assertNull($other->connection());
+
+        $pending = ['state' => 'same', 'verifier' => 'custom', 'expires_at' => time() + 60];
+        $custom->savePending($pending);
+        $custom->saveAuthorization('same', ['allowed' => true, 'cache_until' => time() + 60]);
+        $this->assertSame($pending, $custom->pending('same'));
+        $this->assertNull($shared->pending('same'));
+        $this->assertNull($other->pending('same'));
+        $this->assertTrue($custom->authorization('same')['allowed']);
+        $this->assertNull($shared->authorization('same'));
+        $this->assertNull($other->authorization('same'));
+
+        $this->assertTrue($custom->forgetConnectionWithCredential('wcx_custom'));
+        $this->assertSame($production, $shared->connection());
+    }
+
     public function test_connection_snapshot_reads_the_persisted_encrypted_option_through_a_stale_cache(): void
     {
         $storage = new WordPressStorage();
