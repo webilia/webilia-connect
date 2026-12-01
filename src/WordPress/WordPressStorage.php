@@ -62,6 +62,35 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
         return $connection;
     }
 
+    /**
+     * Read the persisted connection and identify the exact encrypted option
+     * record for consumers that conditionally publish data authorized by it.
+     * This read bypasses the WordPress option cache and never migrates storage.
+     *
+     * @return array{connection: array<string, mixed>, option_name: string, fingerprint: string}|null
+     */
+    public function connectionSnapshot(): ?array
+    {
+        global $wpdb;
+        $value = $wpdb->get_var($wpdb->prepare(
+            "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
+            self::CONNECTION_OPTION
+        ));
+        if (! is_string($value) || $value === '') {
+            return null;
+        }
+
+        $connection = $this->decrypt($value, $this->key());
+        if ($connection === null && ($legacyKey = $this->legacyFileKey()) !== null) {
+            $connection = $this->decrypt($value, $legacyKey);
+        }
+        if ($connection === null) {
+            return null;
+        }
+
+        return ['connection' => $connection, 'option_name' => self::CONNECTION_OPTION, 'fingerprint' => hash('sha256', $value)];
+    }
+
     public function saveConnection(array $connection): void
     {
         if (! update_option(self::CONNECTION_OPTION, $this->encrypt($connection), false)) {
