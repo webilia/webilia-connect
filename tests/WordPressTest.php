@@ -70,6 +70,37 @@ class WordPressStorageTest extends TestCase
         $this->assertArrayNotHasKey('webilia_connect_encryption_key', WordPressTestState::$options);
     }
 
+    public function test_connection_snapshot_reads_the_persisted_encrypted_option_through_a_stale_cache(): void
+    {
+        $storage = new WordPressStorage();
+        $option = 'webilia_connect_connection';
+        $old = ['connection_id' => 1, 'credential' => 'wcx_old', 'connection_revision' => 'old'];
+        $new = ['connection_id' => 2, 'credential' => 'wcx_new', 'connection_revision' => 'new'];
+        $storage->saveConnection($old);
+        $cached = WordPressTestState::$options[$option];
+        $storage->saveConnection($new);
+        $persisted = WordPressTestState::$options[$option];
+        WordPressTestState::$options[$option] = $cached;
+
+        $GLOBALS['wpdb'] = new class($persisted) {
+            public string $options = 'wp_options';
+            public ?string $value;
+            public function __construct(string $value) { $this->value = $value; }
+            public function prepare(string $query, string $option): string { return $query; }
+            public function get_var(string $query): ?string { return $this->value; }
+        };
+        try {
+            $this->assertSame($old, $storage->connection());
+            $this->assertSame(['connection' => $new, 'option_name' => $option, 'fingerprint' => hash('sha256', $persisted)], $storage->connectionSnapshot());
+            $this->assertSame($cached, WordPressTestState::$options[$option]);
+            $GLOBALS['wpdb']->value = null;
+            $this->assertNull($storage->connectionSnapshot());
+            $this->assertSame($old, $storage->connection());
+        } finally {
+            unset($GLOBALS['wpdb']);
+        }
+    }
+
     public function test_conditional_connection_write_and_delete_require_the_current_credential(): void
     {
         $storage = new WordPressStorage();
