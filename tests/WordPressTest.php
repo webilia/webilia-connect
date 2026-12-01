@@ -153,6 +153,18 @@ class WordPressHttpClientTest extends TestCase
         WordPressTestState::$httpResponse = ['status' => 200, 'body' => '{}'];
     }
 
+    public function test_callers_can_keep_connect_requests_on_the_configured_api_endpoint(): void
+    {
+        $api = 'https://connect.example.test';
+        $http = new WordPressHttpClient(false);
+        $http->post($api.'/v1/connect/exchanges', ['code' => 'example']);
+        $this->assertSame(0, WordPressTestState::$httpArgs['redirection']);
+        $http->get($api.'/v1/connect/status', [], ['Authorization' => 'Bearer example']);
+        $this->assertSame(0, WordPressTestState::$httpArgs['redirection']);
+        (new WordPressHttpClient())->post($api.'/v1/connect/exchanges', []);
+        $this->assertArrayNotHasKey('redirection', WordPressTestState::$httpArgs);
+    }
+
     public function test_empty_successful_response_returns_an_empty_payload(): void
     {
         WordPressTestState::$httpResponse = ['status' => 204, 'body' => ''];
@@ -590,6 +602,7 @@ class WordPressTestState
     public static $salt = 'initial';
     /** @var array{status:int, body:string}|TestHttpError */
     public static $httpResponse = ['status' => 200, 'body' => '{}'];
+    public static $httpArgs = [];
 }
 
 class TestHttpError
@@ -690,6 +703,13 @@ function wp_salt($scheme = 'auth'): string
 
 function wp_remote_post($url, array $args)
 {
+    WordPressTestState::$httpArgs = $args;
+    return WordPressTestState::$httpResponse;
+}
+
+function wp_remote_get($url, array $args)
+{
+    WordPressTestState::$httpArgs = $args;
     return WordPressTestState::$httpResponse;
 }
 

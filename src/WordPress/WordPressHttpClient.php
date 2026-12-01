@@ -9,6 +9,13 @@ use Webilia\Connect\Exception\TransientException;
 
 final class WordPressHttpClient implements GetHttpClient, TimeoutHttpClient
 {
+    private array $redirectOptions;
+
+    public function __construct(bool $followRedirects = true)
+    {
+        $this->redirectOptions = $followRedirects ? [] : ['redirection' => 0];
+    }
+
     /** @inheritDoc */
     public function post(string $url, array $payload, array $headers = []): array
     {
@@ -22,7 +29,7 @@ final class WordPressHttpClient implements GetHttpClient, TimeoutHttpClient
             'timeout' => $timeout,
             'headers' => array_merge(['Accept' => 'application/json', 'Content-Type' => 'application/json'], $headers),
             'body' => wp_json_encode($payload),
-        ]);
+        ] + $this->redirectOptions);
 
         return $this->decode($response);
     }
@@ -37,7 +44,7 @@ final class WordPressHttpClient implements GetHttpClient, TimeoutHttpClient
         return $this->decode(wp_remote_get($url, [
             'timeout' => 15,
             'headers' => array_merge(['Accept' => 'application/json'], $headers),
-        ]));
+        ] + $this->redirectOptions));
     }
 
     /** @param array<string, mixed>|\WP_Error $response */
