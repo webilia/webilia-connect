@@ -3,6 +3,7 @@
 namespace Webilia\Connect\WordPress;
 
 use RuntimeException;
+use Webilia\Connect\Client;
 use Webilia\Connect\Contracts\ConditionalConnectionStorage;
 use Webilia\Connect\Contracts\Storage;
 
@@ -18,9 +19,29 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
     /** @var array<string, int> */
     private array $heldLocks = [];
 
+    private string $connectionOption;
+    private string $connectionLockOption;
+    private string $pendingOption;
+    private string $pendingLockOption;
+    private string $authorizationPrefix;
+
+    /**
+     * Use the default storage for production credentials shared across products.
+     * Custom API deployments must supply their own stable API base URL as the scope.
+     */
+    public function __construct(string $scope = '')
+    {
+        $suffix = $scope === '' ? '' : '_'.hash('sha256', Client::normalizeApiUrl($scope));
+        $this->connectionOption = self::CONNECTION_OPTION.$suffix;
+        $this->connectionLockOption = self::CONNECTION_LOCK_OPTION.$suffix;
+        $this->pendingOption = self::PENDING_OPTION.$suffix;
+        $this->pendingLockOption = self::PENDING_LOCK_OPTION.$suffix;
+        $this->authorizationPrefix = self::AUTHORIZATION_PREFIX.($suffix === '' ? '' : substr($suffix, 1).'_');
+    }
+
     public function connection(): ?array
     {
-        $value = get_option(self::CONNECTION_OPTION, '');
+        $value = get_option($this->connectionOption, '');
         if (! is_string($value) || $value === '') {
             return null;
         }
@@ -41,19 +62,19 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
         }
 
         $migrate = function () use ($value, $connection): bool {
-            if (get_option(self::CONNECTION_OPTION, '') !== $value) {
+            if (get_option($this->connectionOption, '') !== $value) {
                 return false;
             }
 
-            if (! update_option(self::CONNECTION_OPTION, $this->encrypt($connection), false)) {
+            if (! update_option($this->connectionOption, $this->encrypt($connection), false)) {
                 throw new RuntimeException('Unable to migrate the Webilia connection credential.');
             }
 
             return true;
         };
-        $migrated = ($this->heldLocks[self::CONNECTION_LOCK_OPTION] ?? 0) > 0
+        $migrated = ($this->heldLocks[$this->connectionLockOption] ?? 0) > 0
             ? $migrate()
-            : $this->withLock(self::CONNECTION_LOCK_OPTION, $migrate);
+            : $this->withLock($this->connectionLockOption, $migrate);
 
         if (! $migrated) {
             return $this->connection();
@@ -74,7 +95,7 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
         global $wpdb;
         $value = $wpdb->get_var($wpdb->prepare(
             "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s",
-            self::CONNECTION_OPTION
+            $this->connectionOption
         ));
         if (! is_string($value) || $value === '') {
             return null;
@@ -88,19 +109,19 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
             return null;
         }
 
-        return ['connection' => $connection, 'option_name' => self::CONNECTION_OPTION, 'fingerprint' => hash('sha256', $value)];
+        return ['connection' => $connection, 'option_name' => $this->connectionOption, 'fingerprint' => hash('sha256', $value)];
     }
 
     public function saveConnection(array $connection): void
     {
-        if (! update_option(self::CONNECTION_OPTION, $this->encrypt($connection), false)) {
+        if (! update_option($this->connectionOption, $this->encrypt($connection), false)) {
             throw new RuntimeException('Unable to save the Webilia connection credential.');
         }
     }
 
     public function saveConnectionIfCurrent(array $connection, ?string $expectedCredential, ?string $expectedRevision): bool
     {
-        return $this->withLock(self::CONNECTION_LOCK_OPTION, function () use ($connection, $expectedCredential, $expectedRevision): bool {
+        return $this->withLock($this->connectionLockOption, function () use ($connection, $expectedCredential, $expectedRevision): bool {
             $current = $this->connection();
             $currentCredential = is_array($current) ? (string) ($current['credential'] ?? '') : null;
             $currentRevision = is_array($current) && isset($current['connection_revision']) ? (string) $current['connection_revision'] : null;
@@ -116,14 +137,14 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
 
     public function forgetConnection(): void
     {
-        if (! delete_option(self::CONNECTION_OPTION) && get_option(self::CONNECTION_OPTION, null) !== null) {
+        if (! delete_option($this->connectionOption) && get_option($this->connectionOption, null) !== null) {
             throw new RuntimeException('Unable to remove the Webilia connection credential.');
         }
     }
 
     public function forgetConnectionIfCurrent(string $expectedCredential, ?string $expectedRevision): bool
     {
-        return $this->withLock(self::CONNECTION_LOCK_OPTION, function () use ($expectedCredential, $expectedRevision): bool {
+        return $this->withLock($this->connectionLockOption, function () use ($expectedCredential, $expectedRevision): bool {
             $current = $this->connection();
             if (! is_array($current)
                 || ! hash_equals((string) ($current['credential'] ?? ''), $expectedCredential)
@@ -139,7 +160,7 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
 
     public function forgetConnectionWithCredential(string $expectedCredential): bool
     {
-        return $this->withLock(self::CONNECTION_LOCK_OPTION, function () use ($expectedCredential): bool {
+        return $this->withLock($this->connectionLockOption, function () use ($expectedCredential): bool {
             $current = $this->connection();
             if (! is_array($current) || ! hash_equals((string) ($current['credential'] ?? ''), $expectedCredential)) {
                 return false;
@@ -153,7 +174,7 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
 
     public function pending(string $state): ?array
     {
-        return $this->withLock(self::PENDING_LOCK_OPTION, function () use ($state): ?array {
+        return $this->withLock($this->pendingLockOption, function () use ($state): ?array {
             $requests = $this->cleanPendingRequests($this->pendingRequests());
             $this->savePendingRequests($requests);
             $value = $requests[$state] ?? null;
@@ -175,7 +196,7 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
             throw new RuntimeException('The pending Webilia Connect request has expired.');
         }
 
-        $this->withLock(self::PENDING_LOCK_OPTION, function () use ($state, $pending): void {
+        $this->withLock($this->pendingLockOption, function () use ($state, $pending): void {
             $requests = $this->cleanPendingRequests($this->pendingRequests());
             $requests[$state] = $pending;
             $this->savePendingRequests($requests);
@@ -184,7 +205,7 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
 
     public function forgetPending(string $state): void
     {
-        $this->withLock(self::PENDING_LOCK_OPTION, function () use ($state): void {
+        $this->withLock($this->pendingLockOption, function () use ($state): void {
             $requests = $this->cleanPendingRequests($this->pendingRequests());
             unset($requests[$state]);
             $this->savePendingRequests($requests);
@@ -418,7 +439,7 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
     /** @return array<string, array<string, mixed>> */
     private function pendingRequests(): array
     {
-        $requests = get_option(self::PENDING_OPTION, []);
+        $requests = get_option($this->pendingOption, []);
 
         return is_array($requests) ? $requests : [];
     }
@@ -439,21 +460,21 @@ final class WordPressStorage implements Storage, ConditionalConnectionStorage
     private function savePendingRequests(array $requests): void
     {
         if ($requests === []) {
-            if (! delete_option(self::PENDING_OPTION) && get_option(self::PENDING_OPTION, null) !== null) {
+            if (! delete_option($this->pendingOption) && get_option($this->pendingOption, null) !== null) {
                 throw new RuntimeException('Unable to remove the pending Webilia Connect request.');
             }
 
             return;
         }
 
-        if (! update_option(self::PENDING_OPTION, $requests, false) && get_option(self::PENDING_OPTION, null) !== $requests) {
+        if (! update_option($this->pendingOption, $requests, false) && get_option($this->pendingOption, null) !== $requests) {
             throw new RuntimeException('Unable to save the pending Webilia Connect request.');
         }
     }
 
     private function authorizationOption(string $key): string
     {
-        return self::AUTHORIZATION_PREFIX.md5($key);
+        return $this->authorizationPrefix.md5($key);
     }
 
     /** @template T @param callable(): T $callback @return T */

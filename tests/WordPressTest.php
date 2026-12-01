@@ -70,6 +70,54 @@ class WordPressStorageTest extends TestCase
         $this->assertArrayNotHasKey('webilia_connect_encryption_key', WordPressTestState::$options);
     }
 
+    public function test_custom_api_storage_is_independent_of_the_shared_production_storage(): void
+    {
+        $shared = new WordPressStorage();
+        $custom = new WordPressStorage('https://connect.example.test');
+        $other = new WordPressStorage('https://other.example.test');
+        $production = ['connection_id' => 1, 'credential' => 'wcx_production'];
+        $sandbox = ['connection_id' => 1, 'credential' => 'wcx_custom'];
+        $shared->saveConnection($production);
+
+        $this->assertNull($custom->connection());
+        $this->assertFalse($custom->saveConnectionIfCurrent($sandbox, 'wcx_production', null));
+        $this->assertTrue($custom->saveConnectionIfCurrent($sandbox, null, null));
+        $this->assertSame($sandbox, (new WordPressStorage('https://connect.example.test'))->connection());
+        $this->assertNull($other->connection());
+
+        $pending = ['state' => 'same', 'verifier' => 'custom', 'expires_at' => time() + 60];
+        $custom->savePending($pending);
+        $custom->saveAuthorization('same', ['allowed' => true, 'cache_until' => time() + 60]);
+        $this->assertSame($pending, $custom->pending('same'));
+        $this->assertNull($shared->pending('same'));
+        $this->assertNull($other->pending('same'));
+        $this->assertTrue($custom->authorization('same')['allowed']);
+        $this->assertNull($shared->authorization('same'));
+        $this->assertNull($other->authorization('same'));
+
+        $this->assertTrue($custom->forgetConnectionWithCredential('wcx_custom'));
+        $this->assertSame($production, $shared->connection());
+    }
+
+    public function test_equivalent_api_base_urls_share_storage(): void
+    {
+        $storage = new WordPressStorage('https://connect.example.test/Sandbox');
+        $equivalent = new WordPressStorage('HTTPS://CONNECT.EXAMPLE.TEST:443/Sandbox/');
+        $connection = ['connection_id' => 1, 'credential' => 'wcx_custom'];
+        $pending = ['state' => 'same', 'verifier' => 'local', 'expires_at' => time() + 60];
+        $grant = ['allowed' => true, 'cache_until' => time() + 60];
+
+        $storage->saveConnection($connection);
+        $storage->savePending($pending);
+        $storage->saveAuthorization('same', $grant);
+
+        $this->assertSame($connection, $equivalent->connection());
+        $this->assertSame($pending, $equivalent->pending('same'));
+        $this->assertSame($grant, $equivalent->authorization('same'));
+        $this->assertNull((new WordPressStorage('https://connect.example.test/sandbox'))->connection());
+        $this->assertNull((new WordPressStorage('https://connect.example.test:8443/Sandbox'))->connection());
+    }
+
     public function test_connection_snapshot_reads_the_persisted_encrypted_option_through_a_stale_cache(): void
     {
         $storage = new WordPressStorage();
@@ -122,6 +170,18 @@ class WordPressHttpClientTest extends TestCase
     protected function setUp(): void
     {
         WordPressTestState::$httpResponse = ['status' => 200, 'body' => '{}'];
+    }
+
+    public function test_callers_can_keep_connect_requests_on_the_configured_api_endpoint(): void
+    {
+        $api = 'https://connect.example.test';
+        $http = new WordPressHttpClient(false);
+        $http->post($api.'/v1/connect/exchanges', ['code' => 'example']);
+        $this->assertSame(0, WordPressTestState::$httpArgs['redirection']);
+        $http->get($api.'/v1/connect/status', [], ['Authorization' => 'Bearer example']);
+        $this->assertSame(0, WordPressTestState::$httpArgs['redirection']);
+        (new WordPressHttpClient())->post($api.'/v1/connect/exchanges', []);
+        $this->assertArrayNotHasKey('redirection', WordPressTestState::$httpArgs);
     }
 
     public function test_empty_successful_response_returns_an_empty_payload(): void
@@ -211,7 +271,7 @@ class ConnectionStatusTest extends TestCase
             new TransientException('Timeout'),
             ['data' => ['status' => 'active', 'site_url' => 'https://example.test']],
         ]);
-        $client = new Client($http, $storage, 'https://api.webilia.test', 'https://example.test');
+        $client = new Client($http, $storage, Client::DEFAULT_API_URL, 'https://example.test');
 
         $this->assertTrue((new ConnectionStatus($client))->isConnected());
         $this->assertNotNull($storage->connection());
@@ -220,7 +280,7 @@ class ConnectionStatusTest extends TestCase
         $this->assertGreaterThanOrEqual(time() + 59, WordPressTestState::$transients['webilia_connect_status_backoff']['expires_at']);
         $this->assertLessThanOrEqual(time() + 120, WordPressTestState::$transients['webilia_connect_status_backoff']['expires_at']);
 
-        delete_transient('webilia_connect_status_backoff');
+        ConnectionStatus::clearCache();
         $this->assertTrue((new ConnectionStatus($client))->isConnected());
         $this->assertSame(2, $http->calls());
     }
@@ -253,6 +313,35 @@ class ConnectionStatusTest extends TestCase
 
         $this->assertTrue((new ConnectionStatus($client))->isConnected());
         $this->assertSame(2, $http->calls());
+    }
+
+    public function test_status_and_backoff_are_isolated_by_api_deployment(): void
+    {
+        $site = 'https://example.test';
+        $active = ['data' => ['status' => 'active', 'site_url' => $site]];
+        $productionHttp = new WordPressSequenceHttpClient([$active]);
+        $customHttp = new WordPressSequenceHttpClient([new TransientException('Timeout'), $active]);
+        $rejectedHttp = new WordPressSequenceHttpClient([new RequestException('Revoked', 401)]);
+        $production = new Client($productionHttp, new WordPressMemoryStorage(), Client::DEFAULT_API_URL, $site);
+        $custom = new Client($customHttp, new WordPressMemoryStorage(), 'https://api.webilia.test/Sandbox', $site);
+        $rejected = new Client($rejectedHttp, new WordPressMemoryStorage(), 'https://api.webilia.test/Other', $site);
+
+        $this->assertTrue((new ConnectionStatus($production))->isConnected());
+        $this->assertTrue((new ConnectionStatus($custom))->isConnected());
+        $this->assertSame(1, $customHttp->calls(), 'The production success cannot satisfy the custom status check.');
+        $this->assertFalse((new ConnectionStatus($rejected))->isConnected());
+        $this->assertSame(1, $rejectedHttp->calls(), 'A different deployment cannot reuse the custom backoff.');
+
+        $equivalent = new Client($customHttp, new WordPressMemoryStorage(), 'HTTPS://API.WEBILIA.TEST:443/Sandbox/', $site);
+        $this->assertSame($custom->apiUrl(), $equivalent->apiUrl());
+        $this->assertTrue((new ConnectionStatus($equivalent))->isConnected());
+        $this->assertSame(1, $customHttp->calls(), 'Equivalent URLs use the same backoff.');
+
+        ConnectionStatus::clearCache($equivalent);
+        $this->assertTrue((new ConnectionStatus($custom))->isConnected());
+        $this->assertSame(2, $customHttp->calls());
+        $this->assertTrue((new ConnectionStatus($production))->isConnected());
+        $this->assertSame(1, $productionHttp->calls(), 'Clearing custom status preserves the production cache.');
     }
 }
 
@@ -561,6 +650,7 @@ class WordPressTestState
     public static $salt = 'initial';
     /** @var array{status:int, body:string}|TestHttpError */
     public static $httpResponse = ['status' => 200, 'body' => '{}'];
+    public static $httpArgs = [];
 }
 
 class TestHttpError
@@ -661,6 +751,13 @@ function wp_salt($scheme = 'auth'): string
 
 function wp_remote_post($url, array $args)
 {
+    WordPressTestState::$httpArgs = $args;
+    return WordPressTestState::$httpResponse;
+}
+
+function wp_remote_get($url, array $args)
+{
+    WordPressTestState::$httpArgs = $args;
     return WordPressTestState::$httpResponse;
 }
 

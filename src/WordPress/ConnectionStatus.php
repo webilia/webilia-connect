@@ -26,7 +26,7 @@ final class ConnectionStatus
     public function isConnected(): bool
     {
         if (! $this->client->isConnected()) {
-            self::clearCache();
+            self::clearCache($this->client);
 
             return false;
         }
@@ -37,29 +37,29 @@ final class ConnectionStatus
         }
 
         $credentialHash = hash('sha256', $connection->credential());
-        if ($this->cached(self::SUCCESS_TRANSIENT, $credentialHash)
-            || $this->cached(self::BACKOFF_TRANSIENT, $credentialHash)) {
+        [$success, $backoff] = self::cacheKeys($this->client);
+        if ($this->cached($success, $credentialHash) || $this->cached($backoff, $credentialHash)) {
             return true;
         }
 
         try {
             $connected = $this->client->verifyConnection();
-            self::clearCache();
+            self::clearCache($this->client);
             if ($connected) {
-                set_transient(self::SUCCESS_TRANSIENT, $credentialHash, self::SUCCESS_SECONDS);
+                set_transient($success, $credentialHash, self::SUCCESS_SECONDS);
             }
 
             return $connected;
         } catch (TransientException $exception) {
             $this->error = $exception->getMessage();
             // Keep the local connection during an outage and spread retries out.
-            set_transient(self::BACKOFF_TRANSIENT, $credentialHash, wp_rand(60, 120));
+            set_transient($backoff, $credentialHash, wp_rand(60, 120));
 
             return true;
         } catch (RequestException $exception) {
             $this->error = $exception->getMessage();
             if ($exception->getCode() === 401) {
-                self::clearCache();
+                self::clearCache($this->client);
             }
 
             return false;
@@ -71,10 +71,20 @@ final class ConnectionStatus
         return $this->error;
     }
 
-    public static function clearCache(): void
+    public static function clearCache(?Client $client = null): void
     {
-        delete_transient(self::SUCCESS_TRANSIENT);
-        delete_transient(self::BACKOFF_TRANSIENT);
+        [$success, $backoff] = self::cacheKeys($client);
+        delete_transient($success);
+        delete_transient($backoff);
+    }
+
+    /** @return array{string, string} */
+    private static function cacheKeys(?Client $client): array
+    {
+        $apiUrl = $client ? $client->apiUrl() : Client::DEFAULT_API_URL;
+        $suffix = $apiUrl === Client::DEFAULT_API_URL ? '' : '_'.hash('sha256', $apiUrl);
+
+        return [self::SUCCESS_TRANSIENT.$suffix, self::BACKOFF_TRANSIENT.$suffix];
     }
 
     private function cached(string $name, string $credentialHash): bool
