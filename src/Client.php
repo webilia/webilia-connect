@@ -386,12 +386,23 @@ final class Client
      */
     public function overturePlacesSearch(array $request): array
     {
+        return $this->requestOvertureDiscovery('/v1/connect/overture/places/search', $request);
+    }
+
+    /** @param array<string, mixed> $request @return array<string, mixed> */
+    public function overtureDiscovery(array $request): array
+    {
+        return $this->requestOvertureDiscovery('/v2/connect/overture/places/search', $request);
+    }
+
+    private function requestOvertureDiscovery(string $endpoint, array $request): array
+    {
         $connection = $this->requiredConnection();
         $this->retryPendingRevocation($connection);
         $connection = $this->requiredConnection();
 
         try {
-            return $this->data($this->http->post($this->endpoint('/v1/connect/overture/places/search'), $request, $this->bearer($connection)));
+            return $this->data($this->http->post($this->endpoint($endpoint), $request, $this->bearer($connection)));
         } catch (RequestException $exception) {
             if ($exception->getCode() === 401) {
                 $this->forgetRejectedConnection($connection);
